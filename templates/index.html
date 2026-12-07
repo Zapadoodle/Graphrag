@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>GraphRAG for Codebases</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/vis-network/9.1.9/standalone/umd/vis-network.min.js"></script>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--tx:#1d2330;--mut:#667085;--bd:#e3e6ec;--ac:#4f46e5}
+@media (prefers-color-scheme:dark){:root{--bg:#12151c;--card:#1a1f2a;--tx:#e8ebf2;--mut:#98a2b3;--bd:#2a3140;--ac:#818cf8}}
+*{box-sizing:border-box}body{margin:0;font:14px/1.5 system-ui,sans-serif;background:var(--bg);color:var(--tx)}
+header{padding:14px 22px;border-bottom:1px solid var(--bd);background:var(--card)}h1{margin:0;font-size:18px}header small{color:var(--mut)}
+main{display:grid;grid-template-columns:360px 1fr;gap:16px;padding:16px;max-width:1500px;margin:auto}
+@media(max-width:900px){main{grid-template-columns:1fr}}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:14px;margin-bottom:16px}
+h2{margin:0 0 10px;font-size:13px;text-transform:uppercase;letter-spacing:.05em;color:var(--mut)}
+input[type=text],textarea{width:100%;padding:8px;border:1px solid var(--bd);border-radius:6px;background:var(--bg);color:var(--tx);font:inherit}
+button{background:var(--ac);color:#fff;border:0;border-radius:6px;padding:8px 12px;cursor:pointer;font:inherit}button.alt{background:transparent;color:var(--ac);border:1px solid var(--ac)}
+.row{display:flex;gap:8px;margin-bottom:8px;align-items:center}.row>*{flex:1}.row button{flex:none}
+#graph{height:430px;border:1px solid var(--bd);border-radius:8px}
+pre{background:var(--bg);border:1px solid var(--bd);border-radius:6px;padding:8px;overflow:auto;max-height:220px;font-size:12px}
+.tag{display:inline-block;font-size:11px;padding:1px 7px;border-radius:10px;background:var(--bg);border:1px solid var(--bd);color:var(--mut);margin-right:4px}
+.ctx{border-top:1px solid var(--bd);padding:8px 0}.mut{color:var(--mut)}#answer{white-space:pre-wrap}
+.err{color:#d92d20}a.ent{color:var(--ac);cursor:pointer}
+</style></head><body>
+<header><h1>GraphRAG <small>structure-aware retrieval for codebases</small></h1></header>
+<main>
+<div>
+  <div class="card"><h2>1 · Codebase</h2>
+    <div class="row"><input type="file" id="zip" accept=".zip"><button onclick="idxZip()">Upload</button></div>
+    <div class="row"><input type="text" id="gh" placeholder="https://github.com/user/repo"><button onclick="idx({github_url:gh.value})">Clone</button></div>
+    <div class="row"><input type="text" id="lp" placeholder="/path/to/local/project"><button onclick="idx({path:lp.value})">Index</button></div>
+    <button class="alt" onclick="idx({sample:true})">Index bundled sample project</button>
+    <div id="status" class="mut" style="margin-top:10px"></div></div>
+  <div class="card"><h2>2 · Ask</h2>
+    <textarea id="q" rows="3">If I modify the add() function, which parts of my project could be affected?</textarea>
+    <div class="row" style="margin-top:8px"><button onclick="ask()">Ask</button></div>
+    <div class="mut">Try: “How does main() produce its output?” · “What does Calculator inherit from?”</div></div>
+  <div class="card"><h2>Entity explorer</h2><div id="ent" class="mut">Click a node in the graph.</div></div>
+</div>
+<div>
+  <div class="card"><h2>Answer</h2><div id="answer" class="mut">Index a codebase, then ask a question.</div></div>
+  <div class="card"><h2>Knowledge graph <span class="mut" style="text-transform:none">(green = module, blue = class, orange = function/method; red = retrieved)</span></h2><div id="graph"></div></div>
+  <div class="card"><h2>Retrieved context</h2><div id="ctx" class="mut">—</div></div>
+</div></main>
+<script>
+const $=id=>document.getElementById(id);let net,nodes,edges;
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const COL={module:'#22a06b',class:'#3b82f6',function:'#f59e0b',method:'#f59e0b'};
+async function post(u,b){const r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});return r.json()}
+async function done(r){ if(r.error){$('status').innerHTML='<span class="err">'+esc(r.error)+'</span>';return}
+  const i=r.info;$('status').innerHTML=`Indexed ${i.files} files · ${i.nodes} nodes · ${i.edges} edges<br>parser: ${i.parser}<br>embedder: ${esc(i.embedder)} · store: ${i.vector_store}<br>edges: ${JSON.stringify(i.edge_types)}`;drawGraph()}
+async function idx(b){$('status').textContent='Indexing…';done(await post('/api/index',b))}
+async function idxZip(){const f=$('zip').files[0];if(!f)return;const fd=new FormData();fd.append('zip',f);$('status').textContent='Indexing…';done(await (await fetch('/api/index',{method:'POST',body:fd})).json())}
+async function drawGraph(hl=[]){const g=await (await fetch('/api/graph')).json();const H=new Set(hl);
+  nodes=new vis.DataSet(g.nodes.map(n=>({id:n.id,label:n.label,color:H.has(n.id)?'#ef4444':COL[n.type],font:{color:'#fff',size:12},shape:'box'})));
+  edges=new vis.DataSet(g.edges.map(e=>({from:e.from,to:e.to,label:e.type==='CONTAINS'?'':e.type,arrows:'to',dashes:e.type==='CONTAINS',color:{opacity:e.type==='CONTAINS'?.35:.9},font:{size:9,color:'#888',strokeWidth:0}})));
+  net=new vis.Network($('graph'),{nodes,edges},{physics:{stabilization:{iterations:150}},interaction:{hover:true}});
+  net.on('click',p=>{if(p.nodes.length)explore(p.nodes[0])})}
+async function explore(id){const r=await (await fetch('/api/entity?id='+encodeURIComponent(id))).json();if(r.error)return;const e=r.entity;
+  const L=(t,a)=>a.length?`<div><b>${t}:</b> ${a.map(x=>`<a class="ent" data-id="${esc(x.id)}">${esc(x.name)}</a>`).join(', ')}</div>`:'';
+  $('ent').innerHTML=`<b>${esc(e.qualname)}</b> <span class="tag">${e.type}</span><div class="mut">${esc(e.file)}:${e.start}-${e.end}</div>`+L('Called by',r.callers)+L('Calls',r.callees)+L('Impact if changed',r.impact)+L('Inherits',r.inherits)+(e.code?`<pre>${esc(e.code)}</pre>`:'')}
+$('ent').addEventListener('click',e=>{const a=e.target.closest('a.ent');if(a)explore(a.dataset.id)});
+async function ask(){$('answer').textContent='Thinking…';const r=await post('/api/query',{query:$('q').value});
+  if(r.error){$('answer').innerHTML='<span class="err">'+esc(r.error)+'</span>';return}
+  $('answer').innerHTML=esc(r.answer.text).replace(/\*\*(.+?)\*\*/g,'<b>$1</b>').replace(/`(.+?)`/g,'<code>$1</code>')+`<div class="mut" style="margin-top:8px">intent: ${r.retrieval.intent} · mode: ${r.answer.mode}</div>`;
+  const cs=r.retrieval.contexts;$('ctx').innerHTML=cs.map(c=>`<div class="ctx"><b>${esc(c.name)}</b> <span class="tag">${c.type}</span><span class="tag">score ${c.score}</span><span class="tag">vec ${c.vector}</span><span class="tag">graph ${c.graph}</span><div class="mut">${esc(c.file)}:${c.start}-${c.end} — ${esc(c.reasons.join('; '))}</div><pre>${esc(c.code)}</pre></div>`).join('');
+  drawGraph(cs.map(c=>c.id))}
+fetch('/api/status').then(r=>r.json()).then(s=>{if(s.indexed)done({info:s.info})});
+</script></body></html>
